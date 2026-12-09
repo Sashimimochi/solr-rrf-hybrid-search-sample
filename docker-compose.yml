@@ -1,0 +1,10 @@
+services:
+  solr:
+    image: solr:10.1.0
+    ports:
+      - "8983:8983"
+    command:
+      - solr-foreground
+      - -Dsolr.security.allow.urls=http://localhost:8983/solr/
+    volumes:
+      - ./configset:/opt/solr/server/solr/configsets/rrf_sample:ro
