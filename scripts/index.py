@@ -13,15 +13,26 @@ DOCS = [
     ("8", "味噌汁と焼き魚の朝ごはんは落ち着く。"),
 ]
 
+def load_docs():
+    import json, pathlib
+    corpus = pathlib.Path("data/corpus.jsonl")
+    if corpus.exists():
+        return [(d["id"], d["body"]) for d in map(json.loads, corpus.read_text().splitlines())]
+    return DOCS
+
 def main():
     # コア作成（既にあればエラーになるので無視）
     requests.get(f"{SOLR}/admin/cores", params={
         "action": "CREATE", "name": CORE, "configSet": "rrf_sample",
     }, timeout=30)
-    vectors = embed([body for _, body in DOCS], "passage")
-    docs = [{"id": i, "body": body, "vector": v} for (i, body), v in zip(DOCS, vectors)]
-    r = requests.post(f"{SOLR}/{CORE}/update", params={"commit": "true"}, json=docs, timeout=30)
-    r.raise_for_status()
+    docs_src = load_docs()
+    vectors = embed([body for _, body in docs_src], "passage")
+    docs = [{"id": i, "body": body, "vector": v} for (i, body), v in zip(docs_src, vectors)]
+    for start in range(0, len(docs), 1000):
+        r = requests.post(f"{SOLR}/{CORE}/update", params={"commit": "true"},
+                          json=docs[start:start + 1000], timeout=120)
+        r.raise_for_status()
+        print(f"indexed {min(start + 1000, len(docs))}/{len(docs)}")
     print(f"indexed {len(docs)} docs")
 
 if __name__ == "__main__":

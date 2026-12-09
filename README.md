@@ -14,9 +14,12 @@ Solr 10.1.0 の `CombinedQuerySearchHandler` で、キーワード検索（BM25�
 ```bash
 docker compose up -d
 pip install -r requirements.txt
-python scripts/index.py   # コア作成＋サンプル文書の投入
+python scripts/download_data.py --limit 50000  # MIRACL日本語コーパスのサブセット
+python scripts/index.py   # コア作成＋文書の投入（data/corpus.jsonl がなければダミー文書）
 python scripts/search.py  # キーワード / ベクトル / RRF統合 の結果を比較
 ```
+
+データセットは MIRACL 日本語コーパス（Wikipedia由来パッセージ約695万件、Apache-2.0）からサブセットを使います。クエリと関連判定（qrels）も公開されているので、BM25単独／ベクトル単独／RRFの精度比較にも使えます。
 
 ## ポイント
 
