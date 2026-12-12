@@ -5,6 +5,10 @@ services:
       - "8983:8983"
     command:
       - solr-foreground
+      # Solr 10からはデフォルトがSolrCloudモード。cloudモードではファイルシステムの
+      # configsetが使えず、CoreAdmin CREATEが coreNodeName missing で失敗する。
+      # このサンプルはスタンドアロン（user-managed）前提なので明示する。
+      - --user-managed
       # スタンドアロンで分散検索として実行されるため自己接続先を許可する。
       # localhost はホストから実行する場合、solr は app コンテナから実行する場合。
       - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
