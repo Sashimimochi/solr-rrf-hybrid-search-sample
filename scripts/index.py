@@ -8,6 +8,7 @@
 import argparse
 import json
 import pathlib
+import time
 
 import requests
 from common import SOLR, CORE, embed
@@ -35,6 +36,55 @@ def load_docs(limit):
     return docs[:limit] if limit else docs
 
 
+def core_loaded():
+    """コアが実際にロードされているか STATUS で確認する（Solr起動待ちも兼ねる）。"""
+    for _ in range(30):
+        try:
+            r = requests.get(f"{SOLR}/admin/cores", params={
+                "action": "STATUS", "core": CORE,
+            }, timeout=10)
+            if r.status_code == 200:
+                status = r.json().get("status", {})
+                return bool(status.get(CORE, {}).get("name"))
+            return False
+        except requests.ConnectionError:
+            time.sleep(1)
+    return False
+
+
+def ensure_core(recreate):
+    """コアが無い状態で /update を叩くと 404 になるだけなので、作成失敗はここで止める。
+
+    CREATE が失敗しても従来は警告だけ出して投入に進んでいたため、
+    本当の原因（configset 不備など）が 404 の裏に隠れてしまった。
+    """
+    if recreate:
+        requests.get(f"{SOLR}/admin/cores", params={
+            "action": "UNLOAD", "core": CORE, "deleteIndex": "true",
+            "deleteDataDir": "true", "deleteInstanceDir": "true",
+        }, timeout=30)
+    elif core_loaded():
+        print(f"core '{CORE}' は既にあるので、そのまま追記します"
+              "（作り直す場合は --recreate）")
+        return
+    r = requests.get(f"{SOLR}/admin/cores", params={
+        "action": "CREATE", "name": CORE, "configSet": "rrf_sample",
+    }, timeout=60)
+    # CREATE 直後は STATUS に出るまで少し待つ
+    for _ in range(30):
+        if core_loaded():
+            print(f"core '{CORE}' を作成しました")
+            return
+        time.sleep(1)
+    raise SystemExit(
+        f"コア '{CORE}' を作成できませんでした"
+        f"（CREATE の応答: HTTP {r.status_code} {r.text[:1000]}）。\n"
+        "configset（configset/conf/ 一式、lang/stoptags_ja.txt を含む）が"
+        "Solr コンテナにマウントされているか、`docker compose logs solr` の"
+        "エラー、古い失敗コアが残っていないか（その場合は --recreate）を確認してください。"
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--recreate", action="store_true",
@@ -42,17 +92,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="投入件数の上限（0=全部）")
     args = ap.parse_args()
 
-    if args.recreate:
-        requests.get(f"{SOLR}/admin/cores", params={
-            "action": "UNLOAD", "core": CORE, "deleteIndex": "true",
-            "deleteDataDir": "true", "deleteInstanceDir": "true",
-        }, timeout=30)
-    r = requests.get(f"{SOLR}/admin/cores", params={
-        "action": "CREATE", "name": CORE, "configSet": "rrf_sample",
-    }, timeout=30)
-    if r.status_code != 200 and not args.recreate:
-        print("注意: コア作成に失敗しました（既存コアに追記します）。"
-              "ダミーから実データへ切り替える場合は --recreate を付けてください。")
+    ensure_core(args.recreate)
 
     docs_src = load_docs(args.limit)
     print(f"indexing {len(docs_src)} docs (batch={BATCH})")
