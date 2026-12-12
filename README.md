@@ -83,7 +83,7 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 
 ## ポイント
 
-- 統合検索は `/select` ではなく専用ハンドラ `/search`（`CombinedQuerySearchHandler` + `CombinedQueryComponent`）で実行します。設定は `configset/conf/solrconfig.xml` を参照。
+- 統合検索（RRF）は `/select` で実行します。`/select` は `CombinedQuerySearchHandler`（+ `CombinedQueryComponent`）で、リクエストに `combiner=true` が付いているときだけ統合し、それ以外は通常の `SearchHandler` と同じ動きをします。設定は `configset/conf/solrconfig.xml` を参照。
 - SolrCloud では configset は ZooKeeper 管理です。`configset/` を Solr コンテナにマウントしても使われないので、`index.py` が Configsets API でアップロードします。
 - ノード名は `hostname: solr`＋`SOLR_HOST_ADVERTISE=solr` で固定し、クラスタ状態の base_url が `http://solr:8983/solr/` になるようにしています。CombinedQuery の自己接続（分散検索）には `-Dsolr.security.allow.urls` の許可が必要で、docker-compose.yml にホスト実行用 `localhost` とノード間・コンテナ実行用 `solr` の両方を設定済みです。
 - RRF の定数 `k` は `combiner.rrf.k` で変更できます（デフォルト60）。

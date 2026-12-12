@@ -14,7 +14,7 @@
   <requestDispatcher>
     <requestParsers enableRemoteStreaming="true" multipartUploadLimitInKB="2048000" formdataUploadLimitInKB="2048"/>
   </requestDispatcher>
-  <requestHandler name="/select" class="solr.SearchHandler">
+  <requestHandler name="/select" class="solr.CombinedQuerySearchHandler">
     <lst name="defaults">
       <str name="echoParams">explicit</str>
       <str name="wt">json</str>
@@ -40,10 +40,4 @@
   <searchComponent class="solr.CombinedQueryComponent" name="combined_query">
     <int name="maxCombinerQueries">5</int>
   </searchComponent>
-  <requestHandler name="/search" class="solr.CombinedQuerySearchHandler">
-    <lst name="defaults">
-      <str name="echoParams">explicit</str>
-      <str name="wt">json</str>
-    </lst>
-  </requestHandler>
 </config>

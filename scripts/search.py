@@ -56,7 +56,7 @@ def main():
                 "combiner.rrf.k": k,
             },
         }
-        r = requests.post(f"{SOLR}/{CORE}/search", json=payload, timeout=30)
+        r = requests.post(f"{SOLR}/{CORE}/select", json=payload, timeout=30)
         r.raise_for_status()
         results[f"rrf_k{k}"] = r.json()["response"]
         show(f"RRF統合検索 k={k} (CombinedQuerySearchHandler)", results[f"rrf_k{k}"])
