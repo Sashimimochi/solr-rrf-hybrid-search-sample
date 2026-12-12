@@ -7,15 +7,43 @@ Solr は **SolrCloud モード**（単一ノード＋埋め込み ZooKeeper）�
 Solr 10 から `bin/solr start` のデフォルトが SolrCloud になったため、
 `--user-managed` は付けていません。
 
+## Embedding は Solr がやる（Python の Embedding コードなし）
+
+ベクトル化は Python では行いません。Solr 9.9 で追加された
+`TextToVectorUpdateProcessorFactory` が、インデックス時に Solr 内から
+Embedding API を叩いて文書をベクトル化します。
+Solr 9.8 ではクエリ時（`knn_text_to_vector`）だけだったのが、9.9 で
+インデックス時にも対応した、というのがこの機能のポイントです。
+
+Embedding モデルは **Bekko Embedding a25m**
+（`hotchpotch/bekko-embedding-v1-a25m:q8_0`、384次元、L2正規化済み、
+多言語、MIT、query/passage の prefix 不要）を、ローカルの **Ollama** で動かします。
+Solr 自体がモデルを動かすわけではなく、Ollama の OpenAI 互換 API
+（`POST /v1/embeddings`）を LangChain4j 経由で叩きます。
+
+> ⚠️ Ollama 経由は公式対応ではありません。Solr が公式に挙げている
+> Text-to-Vector のモデルは Hugging Face / MistralAI / OpenAI / Cohere の
+> 4種のみで、Ollama は含まれていません。このサンプルは
+> `OpenAiEmbeddingModel` の `baseUrl` を Ollama に向ける非公式の迂回策で、
+> **実機での動作は未検証**です。まずダミー8件で試してください。
+
+- CPU 用のタグは `q8_0` です。GPU / Apple Silicon の場合はデフォルトの
+  BF16 タグ（`hotchpotch/bekko-embedding-v1-a25m`）を使ってください。
+- Docker 内から Ollama を指すホスト名は `ollama` です
+  （`models/bekko-ollama.json` の `baseUrl` を参照）。
+  Docker を使わずローカルの Solr で動かす場合は
+  `http://localhost:11434/v1` に読み替えてください。
+
 ## 必要なもの
 
 - Docker / Docker Compose（Python のローカルインストールは不要。スクリプトもコンテナで実行します）
-- Embeddingモデル `intfloat/multilingual-e5-base`（初回実行時にダウンロードされ、Docker ボリュームにキャッシュされます）
+- Embeddingモデルは Ollama が `docker compose up -d ollama` で起動し、
+  `index.py` が自動で pull します（初回のみダウンロードされます）
 
 ## 使い方
 
 ```bash
-docker compose up -d solr
+docker compose up -d solr ollama
 docker compose build app  # 初回のみ（pip install はイメージの中だけに入ります）
 docker compose run --rm app python scripts/index.py   # ダミー8件でまず確認
 docker compose run --rm app python scripts/search.py  # キーワード / ベクトル / RRF統合 の結果を比較
@@ -32,19 +60,24 @@ docker compose run --rm app python scripts/search.py
 2. Collections API
    （`/solr/admin/collections?action=CREATE&name=idcc&collection.configName=rrf_sample&numShards=1&replicationFactor=1`）
    でコレクション `idcc` を作成する（既にあれば configset を上書きして RELOAD し、追記する）
-3. 文書を Embedding して `/solr/idcc/update` へ投入する
+3. Ollama に Bekko Embedding モデルを pull する（`POST /api/pull`）
+4. `models/bekko-ollama.json` を text-to-vector-model-store へ登録する
+   （`PUT /solr/idcc/schema/text-to-vector-model-store`）
+5. 文書を **id/body のみ**で `/solr/idcc/update?commit=true&update.chain=textToVector`
+   へ投入する。ベクトルは Solr 側の `TextToVectorUpdateProcessorFactory` が付ける
 
 以前のスタンドアロン（user-managed）構成や失敗したコレクションが残っている場合は、
 一度まっさらにしてから始めてください:
 
 ```bash
 docker compose down -v
-docker compose up -d solr
+docker compose up -d solr ollama
 ```
 
 `data/` と `results.json` はホスト側の作業ディレクトリに残ります。
 ローカルに Python 環境がある場合は従来どおり `pip install -r requirements.txt` して
-`python scripts/...` でも実行できます（接続先は環境変数 `SOLR_URL`、未指定時は `http://localhost:8983/solr`）。
+`python scripts/...` でも実行できます（接続先は環境変数 `SOLR_URL`、未指定時は `http://localhost:8983/solr`。
+Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localhost:11434`）。
 
 データセットは MIRACL 日本語コーパス（Wikipedia由来パッセージ約695万件、Apache-2.0）からサブセットを使います。クエリと関連判定（qrels）も公開されているので、BM25単独／ベクトル単独／RRFの精度比較にも使えます。
 
@@ -54,3 +87,11 @@ docker compose up -d solr
 - SolrCloud では configset は ZooKeeper 管理です。`configset/` を Solr コンテナにマウントしても使われないので、`index.py` が Configsets API でアップロードします。
 - ノード名は `hostname: solr`＋`SOLR_HOST_ADVERTISE=solr` で固定し、クラスタ状態の base_url が `http://solr:8983/solr/` になるようにしています。CombinedQuery の自己接続（分散検索）には `-Dsolr.security.allow.urls` の許可が必要で、docker-compose.yml にホスト実行用 `localhost` とノード間・コンテナ実行用 `solr` の両方を設定済みです。
 - RRF の定数 `k` は `combiner.rrf.k` で変更できます（デフォルト60）。
+- `textToVector` チェーンはデフォルトにはしていません。`index.py` が
+  `update.chain=textToVector` で明示的に指定します。
+- `knn_text_to_vector` クエリパーサの宣言は、text-to-vector-model-store の
+  初期化に必須です。宣言がないとモデル登録が失敗します。
+- 以前は Python（sentence-transformers）で `intfloat/multilingual-e5-base`
+  （768次元）を Embedding していましたが、この変更で torch / sentence-transformers
+  が不要になり、app イメージが小さく・ビルドも速くなりました。
+  ベクトル次元は 384 に変わっています（`configset/conf/managed-schema.xml`）。

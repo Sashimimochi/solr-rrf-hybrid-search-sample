@@ -23,5 +23,5 @@
       <filter class="solr.JapaneseKatakanaStemFilterFactory" minimumLength="4"/>
     </analyzer>
   </fieldType>
-  <fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="768" similarityFunction="cosine"/>
+  <fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="384" similarityFunction="cosine"/>
 </schema>

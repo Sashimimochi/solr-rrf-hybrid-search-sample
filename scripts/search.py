@@ -1,12 +1,16 @@
 """キーワード検索・ベクトル検索・RRF統合検索（k=60 / k=10）を順に実行して比較する。
 
+ベクトル化は Python では行わない。ベクトル検索も RRF のベクトル側も、
+Solr の knn_text_to_vector クエリパーサがローカル Ollama（Bekko Embedding）
+の OpenAI 互換 API を叩いてクエリをベクトル化する。
+
 記事のTODO差し替えに必要な numFound / numFoundExact も表示し、
 結果一式を results.json に保存する（そのまま記事へ貼れる形）。
 """
 import json
 
 import requests
-from common import SOLR, CORE, embed
+from common import SOLR, CORE, MODEL_STORE_NAME
 
 QUERY_TEXT = "温かい鍋料理が食べたい"
 KEYWORD = "鍋"
@@ -21,8 +25,6 @@ def show(title, response):
 
 
 def main():
-    vector = embed([QUERY_TEXT], "query")[0]
-    vec_str = "[" + ",".join(f"{x:.6f}" for x in vector) + "]"
     results = {}
 
     r = requests.get(f"{SOLR}/{CORE}/select", params={
@@ -31,18 +33,19 @@ def main():
     results["lexical"] = r.json()["response"]
     show("キーワード検索 (BM25)", results["lexical"])
 
-    # 768次元ベクトルをGETのクエリ文字列に入れると414 URI Too LongになるためPOSTする
+    # knn_text_to_vector は POST で送る（クエリ文字列に入れると長くなりやすいため）
+    knn_query = f"{{!knn_text_to_vector model={MODEL_STORE_NAME} f=vector topK=5}}{QUERY_TEXT}"
     r = requests.post(f"{SOLR}/{CORE}/select", data={
-        "q": f"{{!knn f=vector topK=5}}{vec_str}", "fl": "id,body,score", "rows": 5,
+        "q": knn_query, "fl": "id,body,score", "rows": 5,
     }, timeout=30); r.raise_for_status()
     results["vector"] = r.json()["response"]
-    show("ベクトル検索 (KNN)", results["vector"])
+    show("ベクトル検索 (KNN, Bekko Embedding via Ollama)", results["vector"])
 
     for k in (60, 10):
         payload = {
             "queries": {
                 "lexical": {"lucene": {"query": f"body:{KEYWORD}"}},
-                "vector": f"{{!knn f=vector topK=10}}{vec_str}",
+                "vector": f"{{!knn_text_to_vector model={MODEL_STORE_NAME} f=vector topK=10}}{QUERY_TEXT}",
             },
             "limit": 5,
             "fields": "id,body,score",

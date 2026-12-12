@@ -22,6 +22,21 @@
     </lst>
   </requestHandler>
   <requestHandler name="/update" class="solr.UpdateRequestHandler"/>
+  <!-- Text-to-Vector 用のクエリパーサ。
+       宣言しないと text-to-vector-model-store が初期化されないため必須。
+       （Solr 9.8 でクエリ時ベクトル化として追加され、9.9 で後述の
+       TextToVectorUpdateProcessorFactory が追加された） -->
+  <queryParser name="knn_text_to_vector" class="org.apache.solr.languagemodels.search.TextToVectorQParserPlugin"/>
+  <!-- インデックス時の Embedding 用チェーン。デフォルトにはせず、
+       index.py が update.chain=textToVector で明示的に指定する -->
+  <updateRequestProcessorChain name="textToVector">
+    <processor class="solr.languagemodels.update.processor.factory.TextToVectorUpdateProcessorFactory">
+      <str name="inputField">body</str>
+      <str name="outputField">vector</str>
+      <str name="model">bekko-ollama</str>
+    </processor>
+    <processor class="solr.RunUpdateProcessorFactory"/>
+  </updateRequestProcessorChain>
   <searchComponent class="solr.CombinedQueryComponent" name="combined_query">
     <int name="maxCombinerQueries">5</int>
   </searchComponent>

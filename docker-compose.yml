@@ -15,10 +15,23 @@ services:
       - "8983:8983"
     command:
       - solr-foreground
+      # Text-to-Vector（language-models モジュール）を有効化する。
+      # Solr 10 では llm モジュールが language-models に改名された
+      - -Dsolr.modules=language-models
       # CombinedQuery の自己接続（分散検索）を許可する。
       # localhost はホストから実行する場合、solr は app コンテナ／
       # ノード間通信の場合。
       - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
+
+  # Embedding 用のローカル Ollama。Bekko Embedding をここで動かす。
+  # Solr は OpenAI 互換の /v1/embeddings 経由で Ollama を叩く
+  # （models/bekko-ollama.json の baseUrl を参照）。
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
 
   # スクリプト実行用。pip install はこのイメージの中だけに入る。
   # 使い方: docker compose run --rm app python scripts/index.py
@@ -27,14 +40,14 @@ services:
     profiles: ["app"]
     depends_on:
       - solr
+      - ollama
     environment:
       SOLR_URL: http://solr:8983/solr
+      OLLAMA_URL: http://ollama:11434
     volumes:
       # data/ や results.json をホスト側に残すため作業ディレクトリを共有する。
       # configset/conf/ もここから読んで ZooKeeper へアップロードする
       - .:/app
-      # Embeddingモデル等のダウンロードを毎回やり直さないためのキャッシュ
-      - hf-cache:/cache/huggingface
 
 volumes:
-  hf-cache:
+  ollama-data:

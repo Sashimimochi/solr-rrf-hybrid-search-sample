@@ -1,4 +1,10 @@
-"""サンプル文書をEmbeddingしてSolrへ投入する。
+"""サンプル文書をSolrへ投入する。
+
+Embedding は Python では行わない。Solr 9.9 で追加された
+TextToVectorUpdateProcessorFactory が、インデックス時に Solr 内から
+ローカル Ollama（Bekko Embedding）の OpenAI 互換 API を叩いて
+body をベクトル化し、vector フィールドへ入れる。
+そのため投入する文書は id/body のみで、update.chain=textToVector を指定する。
 
 SolrCloud 前提: configset/conf/ を Configsets API で ZooKeeper へ
 アップロードし、Collections API でコレクションを作成してから投入する。
@@ -16,12 +22,13 @@ import time
 import zipfile
 
 import requests
-from common import SOLR, CORE, embed
+from common import SOLR, CORE, OLLAMA_URL, MODEL_NAME, MODEL_STORE_NAME
 
 CONFIGSET = "rrf_sample"
 # scripts/ の親（リポジトリ直下）にある configset/conf/ を使う。
 # app コンテナでは .:/app マウント、ローカル実行でも同じ相対位置になる
 CONF_DIR = pathlib.Path(__file__).resolve().parent.parent / "configset" / "conf"
+MODEL_FILE = pathlib.Path(__file__).resolve().parent.parent / "models" / "bekko-ollama.json"
 
 DOCS = [
     ("1", "熱々のおいしい鍋を家族でつつきながら食べるのは、一番の幸せだ。"),
@@ -177,6 +184,69 @@ def ensure_collection(recreate):
     )
 
 
+def pull_ollama_model():
+    """Ollama に Bekko Embedding モデルを pull する。
+
+    /api/pull は NDJSON をストリーミングで返す。status=success の行が
+    来るまで読み、error があればそこで止める。
+    """
+    try:
+        r = requests.post(f"{OLLAMA_URL}/api/pull", json={"name": MODEL_NAME},
+                          stream=True, timeout=600)
+    except requests.ConnectionError:
+        raise SystemExit(
+            f"Ollama に接続できませんでした（{OLLAMA_URL}）。"
+            "`docker compose up -d ollama` で起動しているか確認してください。"
+        )
+    if r.status_code != 200:
+        raise SystemExit(
+            f"Ollama へのモデル pull に失敗しました"
+            f"（HTTP {r.status_code} {r.text[:1000]}）。"
+        )
+    for line in r.iter_lines(decode_unicode=True):
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("error"):
+            raise SystemExit(
+                f"Ollama へのモデル pull に失敗しました: {row['error']}"
+            )
+        if row.get("status"):
+            print(f"ollama pull: {row['status']}", flush=True)
+        if row.get("status") == "success":
+            print(f"Ollama モデル '{MODEL_NAME}' の準備ができました")
+            return
+    raise SystemExit(
+        f"Ollama へのモデル pull が success にならずに終わりました"
+        f"（{MODEL_NAME}）。`docker compose logs ollama` を確認してください。"
+    )
+
+
+def upload_model():
+    """models/bekko-ollama.json を text-to-vector-model-store へ登録する。
+
+    モデルストアは knn_text_to_vector クエリパーサの宣言時に初期化される
+    ため、solrconfig.xml での宣言が必須（未宣言だとこの PUT が失敗する）。
+    """
+    if not MODEL_FILE.exists():
+        raise SystemExit(f"モデル定義が見つかりません: {MODEL_FILE}")
+    r = requests.put(
+        f"{SOLR}/{CORE}/schema/text-to-vector-model-store",
+        data=MODEL_FILE.read_bytes(),
+        headers={"Content-Type": "application/json"},
+        timeout=30,
+    )
+    if r.status_code != 200:
+        raise SystemExit(
+            f"モデル '{MODEL_STORE_NAME}' の登録に失敗しました"
+            f"（HTTP {r.status_code} {r.text[:1000]}）。"
+        )
+    print(f"モデル '{MODEL_STORE_NAME}' を text-to-vector-model-store へ登録しました")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--recreate", action="store_true",
@@ -185,17 +255,18 @@ def main():
     args = ap.parse_args()
 
     ensure_collection(args.recreate)
+    pull_ollama_model()
+    upload_model()
 
     docs_src = load_docs(args.limit)
     print(f"indexing {len(docs_src)} docs (batch={BATCH})")
-    # 全件Embeddingしてから投入すると、5万件では進捗が見えずメモリも食うため
-    # バッチごとにEmbedding→投入する
+    # ベクトルは Solr 側の TextToVectorUpdateProcessorFactory が付けるため、
+    # ここでは id/body のみを送り、update.chain=textToVector を指定する
     for start in range(0, len(docs_src), BATCH):
         chunk = docs_src[start:start + BATCH]
-        vectors = embed([body for _, body in chunk], "passage")
-        docs = [{"id": i, "body": body, "vector": v}
-                for (i, body), v in zip(chunk, vectors)]
-        r = requests.post(f"{SOLR}/{CORE}/update", params={"commit": "true"},
+        docs = [{"id": i, "body": body} for i, body in chunk]
+        r = requests.post(f"{SOLR}/{CORE}/update",
+                          params={"commit": "true", "update.chain": "textToVector"},
                           json=docs, timeout=120)
         r.raise_for_status()
         print(f"indexed {min(start + BATCH, len(docs_src))}/{len(docs_src)}", flush=True)
