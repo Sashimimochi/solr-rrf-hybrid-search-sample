@@ -7,7 +7,7 @@ services:
   solr:
     image: solr:10.1.0
     # ノード名を固定する。クラスタ状態に登録される base_url が
-    # http://solr:8983/solr/ になり、下の allow.urls と一致する
+    # http://solr:8983/solr/ になる
     hostname: solr
     environment:
       SOLR_HOST_ADVERTISE: solr
@@ -18,10 +18,9 @@ services:
       # Text-to-Vector（language-models モジュール）を有効化する。
       # Solr 10 では llm モジュールが language-models に改名された
       - -Dsolr.modules=language-models
-      # CombinedQuery の自己接続（分散検索）を許可する。
-      # localhost はホストから実行する場合、solr は app コンテナ／
-      # ノード間通信の場合。
-      - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
+      # SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から
+      # 自動で許可されるため、allow.urls の指定は不要。スタンドアロン
+      # 時代の名残だったので削除した。
 
   # Embedding 用のローカル Ollama。Bekko Embedding をここで動かす。
   # Solr は OpenAI 互換の /v1/embeddings 経由で Ollama を叩く
