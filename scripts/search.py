@@ -31,7 +31,8 @@ def main():
     results["lexical"] = r.json()["response"]
     show("キーワード検索 (BM25)", results["lexical"])
 
-    r = requests.get(f"{SOLR}/{CORE}/select", params={
+    # 768次元ベクトルをGETのクエリ文字列に入れると414 URI Too LongになるためPOSTする
+    r = requests.post(f"{SOLR}/{CORE}/select", data={
         "q": f"{{!knn f=vector topK=5}}{vec_str}", "fl": "id,body,score", "rows": 5,
     }, timeout=30); r.raise_for_status()
     results["vector"] = r.json()["response"]
