@@ -2,7 +2,7 @@ import os
 
 import requests
 
-# ローカル実行時は localhost、app コンテナ内では SOLR_URL=http://solr:8983/solr
+# ローカル実行時は localhost、app コンテナ内では SOLR_URL=http://solr1:8983/solr
 SOLR = os.environ.get("SOLR_URL", "http://localhost:8983/solr")
 CORE = "miracl-ja"
 # Ollama（ローカル実行時は localhost、app コンテナ内では OLLAMA_URL=http://ollama:11434）

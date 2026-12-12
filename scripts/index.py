@@ -8,6 +8,9 @@ body をベクトル化し、vector フィールドへ入れる。
 
 SolrCloud 前提: configset/conf/ を Configsets API で ZooKeeper へ
 アップロードし、Collections API でコレクションを作成してから投入する。
+構成は 2ノード＋外部 ZooKeeper（docker-compose.yml 参照）で、
+コレクションは 2シャード（numShards=2、replicationFactor=1）。
+各シャードのレプリカは1つずつ、ノードに1つずつ載る。
 
 使い方:
   python scripts/index.py              # data/corpus.jsonl があればそれ、なければダミー8件
@@ -72,8 +75,8 @@ def wait_solr():
             return cols
         time.sleep(1)
     raise SystemExit(
-        "Solr に接続できませんでした。`docker compose up -d solr` で起動しているか、"
-        "`docker compose logs solr` のエラーを確認してください。"
+        "Solr に接続できませんでした。`docker compose up -d solr1 solr2` で起動しているか、"
+        "`docker compose logs solr1 solr2` のエラーを確認してください。"
     )
 
 
@@ -161,26 +164,29 @@ def ensure_collection(recreate):
         r = requests.get(f"{SOLR}/admin/collections", params={
             "action": "CREATE", "name": CORE,
             "collection.configName": CONFIGSET,
-            "numShards": 1, "replicationFactor": 1,
+            # 2シャード・replicationFactor=1。各シャードのレプリカは1つだけ
+            # なので、ノードが1つ落ちるとそのシャードは検索不能になる
+            # （部分結果になる）。実運用では replicationFactor=2 以上にする。
+            "numShards": 2, "replicationFactor": 1,
         }, timeout=120)
         # CREATE は HTTP 200 でも failure を含むことがある
         if r.status_code != 200 or "failure" in r.text:
             raise SystemExit(
                 f"コレクション '{CORE}' を作成できませんでした"
                 f"（HTTP {r.status_code} {r.text[:1000]}）。\n"
-                "`docker compose logs solr` のエラーと、古い失敗コレクションが"
+                "`docker compose logs solr1 solr2` のエラーと、古い失敗コレクションが"
                 "残っていないか（その場合は --recreate、または "
                 "`docker compose down -v` で作り直し）を確認してください。"
             )
         print(f"collection '{CORE}' を作成しました（configset={CONFIGSET}）")
 
-    for _ in range(60):
+    for _ in range(120):
         if collection_ready():
             return
         time.sleep(1)
     raise SystemExit(
         f"コレクション '{CORE}' が active になりませんでした。"
-        "`docker compose logs solr` を確認してください。"
+        "`docker compose logs solr1 solr2` を確認してください。"
     )
 
 

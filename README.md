@@ -3,9 +3,11 @@
 Solr 10.1.0 の `CombinedQuerySearchHandler` で、キーワード検索（BM25）とベクトル検索（KNN）の結果を Solr 内で RRF 統合するサンプルです。
 情報検索・検索技術 Advent Calendar 2026 の記事「Solrでもハイブリッド検索できるもん！」の検証コードです。
 
-Solr は **SolrCloud モード**（単一ノード＋埋め込み ZooKeeper）で起動します。
+Solr は **SolrCloud モード**（2ノード＋外部 ZooKeeper）で起動します。
 Solr 10 から `bin/solr start` のデフォルトが SolrCloud になったため、
-`--user-managed` は付けていません。
+`--user-managed` は付けていません。コレクションは 2シャード
+（`numShards=2`、replicationFactor=1）で、シャードごとに1つの
+レプリカがノードに1つずつ載ります。
 
 ## Embedding は Solr がやる（Python の Embedding コードなし）
 
@@ -43,7 +45,7 @@ Solr 自体がモデルを動かすわけではなく、Ollama の OpenAI 互換
 ## 使い方
 
 ```bash
-docker compose up -d solr ollama
+docker compose up -d solr1 solr2 ollama
 docker compose build app  # 初回のみ（pip install はイメージの中だけに入ります）
 docker compose run --rm app python scripts/index.py   # ダミー8件でまず確認
 docker compose run --rm app python scripts/search.py  # キーワード / ベクトル / RRF統合 の結果を比較
@@ -58,7 +60,7 @@ docker compose run --rm app python scripts/search.py
    （`/solr/admin/configs?action=UPLOAD&name=rrf_sample&overwrite=true&cleanup=true`）
    で ZooKeeper へアップロードする
 2. Collections API
-   （`/solr/admin/collections?action=CREATE&name=miracl-ja&collection.configName=rrf_sample&numShards=1&replicationFactor=1`）
+   （`/solr/admin/collections?action=CREATE&name=miracl-ja&collection.configName=rrf_sample&numShards=2&replicationFactor=1`）
    でコレクション `miracl-ja` を作成する（既にあれば configset を上書きして RELOAD し、追記する）
 3. Ollama に Bekko Embedding モデルを pull する（`POST /api/pull`）
 4. `models/bekko-ollama.json` を text-to-vector-model-store へ登録する
@@ -71,7 +73,7 @@ docker compose run --rm app python scripts/search.py
 
 ```bash
 docker compose down -v
-docker compose up -d solr ollama
+docker compose up -d solr1 solr2 ollama
 ```
 
 `data/` と `results.json` はホスト側の作業ディレクトリに残ります。
@@ -85,7 +87,7 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 
 - 統合検索（RRF）は `/select` で実行します。`/select` は `CombinedQuerySearchHandler`（+ `CombinedQueryComponent`）で、リクエストに `combiner=true` が付いているときだけ統合し、それ以外は通常の `SearchHandler` と同じ動きをします。設定は `configset/conf/solrconfig.xml` を参照。
 - SolrCloud では configset は ZooKeeper 管理です。`configset/` を Solr コンテナにマウントしても使われないので、`index.py` が Configsets API でアップロードします。
-- ノード名は `hostname: solr`＋`SOLR_HOST_ADVERTISE=solr` で固定し、クラスタ状態の base_url が `http://solr:8983/solr/` になるようにしています。SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から自動で許可されるため、`-Dsolr.security.allow.urls` の指定は不要です（スタンドアロン時代の名残だったので削除しました）。
+- ノード名は `hostname: solr1`／`solr2`＋`SOLR_HOST_ADVERTISE=solr1`／`solr2` で固定し、クラスタ状態の base_url が `http://solr1:8983/solr/`・`http://solr2:8983/solr/` になるようにしています。2ノードではノード同士が広告ホストでシャード問い合わせをし合うため、ここがほんとうに効いてきます。広告ホストがコンテナID（起動ごとに変わる）だと、共有 ZooKeeper に古いノード情報が残ってしまいます。SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から自動で許可されるため、`-Dsolr.security.allow.urls` の指定は不要です（スタンドアロン時代の名残だったので削除しました）。
 - RRF の定数 `k` は `combiner.rrf.k` で変更できます（デフォルト60）。
 - `textToVector` チェーンはデフォルトにはしていません。`index.py` が
   `update.chain=textToVector` で明示的に指定します。
@@ -95,3 +97,10 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
   （768次元）を Embedding していましたが、この変更で torch / sentence-transformers
   が不要になり、app イメージが小さく・ビルドも速くなりました。
   ベクトル次元は 384 に変わっています（`configset/conf/managed-schema.xml`）。
+
+## 実運用のハマりポイント（この構成で体験できるもの）
+
+- **ZooKeeper は共有する。** ノードごとに埋め込み ZooKeeper を使うと、ノードごとに別々のクラスタになって互いを認識しません。このサンプルでは `zk` サービスを1つ立て、両ノードから `ZK_HOST=zk:2181` でつないでいます。
+- **広告ホストは固定する。** `SOLR_HOST_ADVERTISE` がないと、ノードはコンテナIDを広告します。起動ごとに変わるうえ、共有 ZooKeeper に古いノード情報が残ります。2ノードではノード同士のシャード問い合わせが広告ホスト経由になるため、ここがほんとうに効いてきます。
+- **replicationFactor=1 だとノード障害で部分結果になる。** このサンプルは各シャードのレプリカが1つだけなので、ノードが1つ落ちるとそのシャードは検索不能になります。実運用では replicationFactor=2 以上にしてください。
+- **シャードをまたぐと `numFound` と `shards.rows` が効いてくる。** 統合検索の `numFound` は `numFoundExact=true` のときだけ正確な件数で、それ以外は下限値です。深いページングでは `shards.rows` を `start + rows` 以上にしないと、後ろのページの結果が欠けます。
