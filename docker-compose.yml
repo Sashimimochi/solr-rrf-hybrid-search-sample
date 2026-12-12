@@ -1,15 +1,24 @@
 services:
+  # Solr 10 はデフォルトで SolrCloud モード起動（--user-managed を付けない）。
+  # 外部 ZooKeeper を指定していないので、埋め込み ZooKeeper で単一ノード
+  # SolrCloud として動く。configset はファイルシステムではなく ZooKeeper 管理に
+  # なるため、configset/ のマウントは不要（index.py が Configsets API で
+  # ZooKeeper へアップロードし、Collections API でコレクションを作る）。
   solr:
     image: solr:10.1.0
+    # ノード名を固定する。クラスタ状態に登録される base_url が
+    # http://solr:8983/solr/ になり、下の allow.urls と一致する
+    hostname: solr
+    environment:
+      SOLR_HOST_ADVERTISE: solr
     ports:
       - "8983:8983"
     command:
       - solr-foreground
-      # スタンドアロンで分散検索として実行されるため自己接続先を許可する。
-      # localhost はホストから実行する場合、solr は app コンテナから実行する場合。
+      # CombinedQuery の自己接続（分散検索）を許可する。
+      # localhost はホストから実行する場合、solr は app コンテナ／
+      # ノード間通信の場合。
       - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
-    volumes:
-      - ./configset:/opt/solr/server/solr/configsets/rrf_sample:ro
 
   # スクリプト実行用。pip install はこのイメージの中だけに入る。
   # 使い方: docker compose run --rm app python scripts/index.py
@@ -21,7 +30,8 @@ services:
     environment:
       SOLR_URL: http://solr:8983/solr
     volumes:
-      # data/ や results.json をホスト側に残すため作業ディレクトリを共有する
+      # data/ や results.json をホスト側に残すため作業ディレクトリを共有する。
+      # configset/conf/ もここから読んで ZooKeeper へアップロードする
       - .:/app
       # Embeddingモデル等のダウンロードを毎回やり直さないためのキャッシュ
       - hf-cache:/cache/huggingface
