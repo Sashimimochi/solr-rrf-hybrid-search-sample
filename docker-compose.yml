@@ -5,6 +5,26 @@ services:
       - "8983:8983"
     command:
       - solr-foreground
-      - -Dsolr.security.allow.urls=http://localhost:8983/solr/
+      # スタンドアロンで分散検索として実行されるため自己接続先を許可する。
+      # localhost はホストから実行する場合、solr は app コンテナから実行する場合。
+      - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
     volumes:
       - ./configset:/opt/solr/server/solr/configsets/rrf_sample:ro
+
+  # スクリプト実行用。pip install はこのイメージの中だけに入る。
+  # 使い方: docker compose run --rm app python scripts/index.py
+  app:
+    build: .
+    profiles: ["app"]
+    depends_on:
+      - solr
+    environment:
+      SOLR_URL: http://solr:8983/solr
+    volumes:
+      # data/ や results.json をホスト側に残すため作業ディレクトリを共有する
+      - .:/app
+      # Embeddingモデル等のダウンロードを毎回やり直さないためのキャッシュ
+      - hf-cache:/cache/huggingface
+
+volumes:
+  hf-cache:
