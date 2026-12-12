@@ -45,8 +45,5 @@
       <str name="echoParams">explicit</str>
       <str name="wt">json</str>
     </lst>
-    <arr name="components">
-      <str>combined_query</str>
-    </arr>
   </requestHandler>
 </config>
