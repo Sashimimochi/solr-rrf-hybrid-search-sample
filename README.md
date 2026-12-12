@@ -58,12 +58,12 @@ docker compose run --rm app python scripts/search.py
    （`/solr/admin/configs?action=UPLOAD&name=rrf_sample&overwrite=true&cleanup=true`）
    で ZooKeeper へアップロードする
 2. Collections API
-   （`/solr/admin/collections?action=CREATE&name=idcc&collection.configName=rrf_sample&numShards=1&replicationFactor=1`）
-   でコレクション `idcc` を作成する（既にあれば configset を上書きして RELOAD し、追記する）
+   （`/solr/admin/collections?action=CREATE&name=miracl-ja&collection.configName=rrf_sample&numShards=1&replicationFactor=1`）
+   でコレクション `miracl-ja` を作成する（既にあれば configset を上書きして RELOAD し、追記する）
 3. Ollama に Bekko Embedding モデルを pull する（`POST /api/pull`）
 4. `models/bekko-ollama.json` を text-to-vector-model-store へ登録する
-   （`PUT /solr/idcc/schema/text-to-vector-model-store`）
-5. 文書を **id/body のみ**で `/solr/idcc/update?commit=true&update.chain=textToVector`
+   （`PUT /solr/miracl-ja/schema/text-to-vector-model-store`）
+5. 文書を **id/body のみ**で `/solr/miracl-ja/update?commit=true&update.chain=textToVector`
    へ投入する。ベクトルは Solr 側の `TextToVectorUpdateProcessorFactory` が付ける
 
 以前のスタンドアロン（user-managed）構成や失敗したコレクションが残っている場合は、
