@@ -14,11 +14,22 @@
   <requestDispatcher>
     <requestParsers enableRemoteStreaming="true" multipartUploadLimitInKB="2048000" formdataUploadLimitInKB="2048"/>
   </requestDispatcher>
-  <requestHandler name="/select" class="solr.CombinedQuerySearchHandler">
+  <requestHandler name="/select" class="solr.SearchHandler">
     <lst name="defaults">
       <str name="echoParams">explicit</str>
       <str name="wt">json</str>
       <str name="df">body</str>
+    </lst>
+  </requestHandler>
+  <!-- 統合検索専用のハンドラ。/select とは分けること。
+       Solr 10.1.0 の CombinedQueryComponent.mergeIds は、分散検索の
+       マージ時に combiner.query パラメータを前提としており、通常クエリ
+       （combiner なし）だと NullPointerException になる。
+       そのため /select を CombinedQuerySearchHandler にはできない。 -->
+  <requestHandler name="/search" class="solr.CombinedQuerySearchHandler">
+    <lst name="defaults">
+      <str name="echoParams">explicit</str>
+      <str name="wt">json</str>
     </lst>
   </requestHandler>
   <requestHandler name="/update" class="solr.UpdateRequestHandler"/>

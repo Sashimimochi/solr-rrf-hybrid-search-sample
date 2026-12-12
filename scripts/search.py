@@ -56,7 +56,10 @@ def main():
                 "combiner.rrf.k": k,
             },
         }
-        r = requests.post(f"{SOLR}/{CORE}/select", json=payload, timeout=30)
+        # 統合検索は専用の /search ハンドラへ送る。/select は通常の
+        # SearchHandler に戻してある（/select を CombinedQuerySearchHandler
+        # にすると、通常クエリが SolrCloud の分散マージで NPE になるため）。
+        r = requests.post(f"{SOLR}/{CORE}/search", json=payload, timeout=30)
         r.raise_for_status()
         results[f"rrf_k{k}"] = r.json()["response"]
         show(f"RRF統合検索 k={k} (CombinedQuerySearchHandler)", results[f"rrf_k{k}"])

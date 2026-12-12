@@ -1,7 +1,7 @@
 # Solr 10.1 CombinedQuerySearchHandler RRF サンプル
 
 Solr 10.1.0 の `CombinedQuerySearchHandler` で、キーワード検索（BM25）とベクトル検索（KNN）の結果を Solr 内で RRF 統合するサンプルです。
-情報検索・検索技術 Advent Calendar 2026 の記事「Solrでもハイブリッド検索できるもん！」の検証コードです。
+情報検索・検索技術 Advent Calendar 2026 の記事「Solrにもようやくハイブリッド検索が来た！」の検証コードです。
 
 Solr は **SolrCloud モード**（2ノード＋外部 ZooKeeper）で起動します。
 Solr 10 から `bin/solr start` のデフォルトが SolrCloud になったため、
@@ -85,7 +85,7 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 
 ## ポイント
 
-- 統合検索（RRF）は `/select` で実行します。`/select` は `CombinedQuerySearchHandler`（+ `CombinedQueryComponent`）で、リクエストに `combiner=true` が付いているときだけ統合し、それ以外は通常の `SearchHandler` と同じ動きをします。設定は `configset/conf/solrconfig.xml` を参照。
+- 統合検索（RRF）は専用の `/search` で実行します。`/search` は `CombinedQuerySearchHandler`（+ `CombinedQueryComponent`）です。`/select` は通常の `SearchHandler` のままにしておきます。Solr 10.1.0 では `/select` を `CombinedQuerySearchHandler` にすると、通常クエリ（`combiner` なし）が SolrCloud の分散マージ（`CombinedQueryComponent.mergeIds`）で `NullPointerException` になってしまうためです。設定は `configset/conf/solrconfig.xml` を参照。
 - SolrCloud では configset は ZooKeeper 管理です。`configset/` を Solr コンテナにマウントしても使われないので、`index.py` が Configsets API でアップロードします。
 - ノード名は `hostname: solr1`／`solr2`＋`SOLR_HOST_ADVERTISE=solr1`／`solr2` で固定し、クラスタ状態の base_url が `http://solr1:8983/solr/`・`http://solr2:8983/solr/` になるようにしています。2ノードではノード同士が広告ホストでシャード問い合わせをし合うため、ここがほんとうに効いてきます。広告ホストがコンテナID（起動ごとに変わる）だと、共有 ZooKeeper に古いノード情報が残ってしまいます。SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から自動で許可されるため、`-Dsolr.security.allow.urls` の指定は不要です（スタンドアロン時代の名残だったので削除しました）。
 - RRF の定数 `k` は `combiner.rrf.k` で変更できます（デフォルト60）。
@@ -103,4 +103,5 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 - **ZooKeeper は共有する。** ノードごとに埋め込み ZooKeeper を使うと、ノードごとに別々のクラスタになって互いを認識しません。このサンプルでは `zk` サービスを1つ立て、両ノードから `ZK_HOST=zk:2181` でつないでいます。
 - **広告ホストは固定する。** `SOLR_HOST_ADVERTISE` がないと、ノードはコンテナIDを広告します。起動ごとに変わるうえ、共有 ZooKeeper に古いノード情報が残ります。2ノードではノード同士のシャード問い合わせが広告ホスト経由になるため、ここがほんとうに効いてきます。
 - **replicationFactor=1 だとノード障害で部分結果になる。** このサンプルは各シャードのレプリカが1つだけなので、ノードが1つ落ちるとそのシャードは検索不能になります。実運用では replicationFactor=2 以上にしてください。
+- **`/select` を統合検索用ハンドラにしない。** Solr 10.1.0 の `CombinedQueryComponent.mergeIds` は、分散検索のマージ時に `combiner.query` パラメータを前提としており、通常クエリ（`combiner` なし）だと `NullPointerException`（`queriesToCombineKeys is null`）で 500 になります。`prepare`/`process` は通常クエリを素通しするので一見共存できそうですが、SolrCloud の分散マージで壊れます。統合検索は専用の `/search` ハンドラに分け、`/select` は通常の `SearchHandler` のままにしてください。なお、この挙動は執筆時点の main ブランチでも直っていません。
 - **シャードをまたぐと `numFound` と `shards.rows` が効いてくる。** 統合検索の `numFound` は `numFoundExact=true` のときだけ正確な件数で、それ以外は下限値です。深いページングでは `shards.rows` を `start + rows` 以上にしないと、後ろのページの結果が欠けます。
