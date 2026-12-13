@@ -52,8 +52,9 @@ services:
   # Embedding 用のローカル Ollama。Bekko Embedding をここで動かす。
   # Solr は OpenAI 互換の /v1/embeddings 経由で Ollama を叩く
   # （models/bekko-ollama.json の baseUrl を参照）。
-  # 両ノードから同じ Ollama を見る（モデルストアはコレクション単位で
-  # ZooKeeper 共有のため、登録は1回でよい）。
+  # 両ノードから同じ Ollama を見る。ただし text-to-vector-model-store
+  # はノードごとに持つため、モデルの登録は index.py が全ノードへ行う
+  # （solr1 だけだと、分散検索で solr2 が 400 になる）。
   ollama:
     image: ollama/ollama
     ports:

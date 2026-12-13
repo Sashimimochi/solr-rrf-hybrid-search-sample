@@ -64,7 +64,10 @@ docker compose run --rm app python scripts/search.py
    でコレクション `miracl-ja` を作成する（既にあれば configset を上書きして RELOAD し、追記する）
 3. Ollama に Bekko Embedding モデルを pull する（`POST /api/pull`）
 4. `models/bekko-ollama.json` を text-to-vector-model-store へ登録する
-   （`PUT /solr/miracl-ja/schema/text-to-vector-model-store`）
+   （`PUT /solr/miracl-ja/schema/text-to-vector-model-store`）。
+   モデルストアはノードごとに持つため、CLUSTERSTATUS で拾った
+   全ノード（solr1・solr2）へ登録する。登録済みのノードは
+   400 "already exists" になるので、そのまま続行する
 5. 文書を **id/body のみ**で `/solr/miracl-ja/update?commit=true&update.chain=textToVector`
    へ投入する。ベクトルは Solr 側の `TextToVectorUpdateProcessorFactory` が付ける
 
@@ -104,4 +107,5 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 - **広告ホストは固定する。** `SOLR_HOST_ADVERTISE` がないと、ノードはコンテナIDを広告します。起動ごとに変わるうえ、共有 ZooKeeper に古いノード情報が残ります。2ノードではノード同士のシャード問い合わせが広告ホスト経由になるため、ここがほんとうに効いてきます。
 - **replicationFactor=1 だとノード障害で部分結果になる。** このサンプルは各シャードのレプリカが1つだけなので、ノードが1つ落ちるとそのシャードは検索不能になります。実運用では replicationFactor=2 以上にしてください。
 - **`/select` を統合検索用ハンドラにしない。** Solr 10.1.0 の `CombinedQueryComponent.mergeIds` は、分散検索のマージ時に `combiner.query` パラメータを前提としており、通常クエリ（`combiner` なし）だと `NullPointerException`（`queriesToCombineKeys is null`）で 500 になります。`prepare`/`process` は通常クエリを素通しするので一見共存できそうですが、SolrCloud の分散マージで壊れます。統合検索は専用の `/search` ハンドラに分け、`/select` は通常の `SearchHandler` のままにしてください。なお、この挙動は執筆時点の main ブランチでも直っていません。
+- **モデルストアはノードごとに持つ。** `text-to-vector-model-store` は ZooKeeper 共有ではないため、solr1 だけにモデルを登録しても solr2 からは見えません。インデックスは通ります（更新チェーンはリクエストを受けた solr1 で動くため、shard2 行きの文書にもベクトルが付きます）が、分散検索では shard2 のレプリカを持つ solr2 でもクエリをベクトル化する必要があり、そちらにモデルが無いと KNN が 400 `The model requested 'bekko-ollama' can't be found in the store` になります。`index.py` は CLUSTERSTATUS で全ノードを拾って登録するので、初回からこの問題は起きません。手動で登録する場合は solr1（8983番）と solr2（8984番）の両方へ PUT してください。
 - **シャードをまたぐと `numFound` と `shards.rows` が効いてくる。** 統合検索の `numFound` は `numFoundExact=true` のときだけ正確な件数で、それ以外は下限値です。深いページングでは `shards.rows` を `start + rows` 以上にしないと、後ろのページの結果が欠けます。

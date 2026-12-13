@@ -21,14 +21,15 @@ def show(title, response):
     print(f"  numFound={response['numFound']} numFoundExact={response.get('numFoundExact')}")
     for d in response["docs"]:
         body = d["body"] if len(d["body"]) <= 120 else d["body"][:120] + "…"
-        print(f"  {d['id']}: {body} (score={d.get('score')})")
+        doc_title = d.get("title", "")
+        print(f"  {d['id']} [{doc_title}]: {body} (score={d.get('score')})")
 
 
 def main():
     results = {}
 
     r = requests.get(f"{SOLR}/{CORE}/select", params={
-        "q": f"body:{KEYWORD}", "fl": "id,body,score", "rows": 5,
+        "q": f"body:{KEYWORD}", "fl": "id,body,title,score", "rows": 5,
     }, timeout=30); r.raise_for_status()
     results["lexical"] = r.json()["response"]
     show("キーワード検索 (BM25)", results["lexical"])
@@ -36,7 +37,7 @@ def main():
     # knn_text_to_vector は POST で送る（クエリ文字列に入れると長くなりやすいため）
     knn_query = f"{{!knn_text_to_vector model={MODEL_STORE_NAME} f=vector topK=5}}{QUERY_TEXT}"
     r = requests.post(f"{SOLR}/{CORE}/select", data={
-        "q": knn_query, "fl": "id,body,score", "rows": 5,
+        "q": knn_query, "fl": "id,body,title,score", "rows": 5,
     }, timeout=30); r.raise_for_status()
     results["vector"] = r.json()["response"]
     show("ベクトル検索 (KNN, Bekko Embedding via Ollama)", results["vector"])
@@ -48,7 +49,7 @@ def main():
                 "vector": f"{{!knn_text_to_vector model={MODEL_STORE_NAME} f=vector topK=10}}{QUERY_TEXT}",
             },
             "limit": 5,
-            "fields": "id,body,score",
+            "fields": "id,body,title,score",
             "params": {
                 "combiner": True,
                 "combiner.query": ["lexical", "vector"],
