@@ -46,11 +46,14 @@ DOCS = [
 
 BATCH = 500
 
-# CLUSTERSTATUS 取得・モデル登録 PUT のリトライ回数と間隔（秒）。
-# Solr 起動直後など一時的な失敗で solr1 だけに登録されるのを防ぐ。
-CLUSTERSTATUS_RETRIES = 3
-MODEL_PUT_RETRIES = 3
-RETRY_INTERVAL = 1
+# モデル登録先ノードは決め打ち（docker-compose.yml の solr1 / solr2）。
+# CLUSTERSTATUS から拾う作りは 1 回も両ノードを返さなかったためやめた。
+# app コンテナ内からは両ノードとも 8983 番で見える
+# （ホスト側の 8984 は solr2 の公開ポートで、ここでは使わない）。
+SOLR_NODES = ["http://solr1:8983/solr", "http://solr2:8983/solr"]
+# コレクション削除が一覧に反映されるまでの待ち時間（秒）。
+DELETE_WAIT_TIMEOUT = 60
+DELETE_WAIT_INTERVAL = 2
 
 
 def load_docs(limit):
@@ -149,7 +152,21 @@ def ensure_collection(recreate):
                 f"コレクション '{CORE}' の削除に失敗しました"
                 f"（HTTP {r.status_code} {r.text[:1000]}）。"
             )
-        cols = wait_solr()
+        # DELETE は受け付けられても一覧への反映が遅れることがある。
+        # 反映前に LIST を見るとコレクションが残って見え、RELOAD をかけて
+        # 失敗する（1 回目は失敗・2 回目は成功する症状の原因）。
+        # 一覧から消えるまで待ってから CREATE へ進む。
+        for _ in range(DELETE_WAIT_TIMEOUT // DELETE_WAIT_INTERVAL):
+            cols = collections()
+            if cols is not None and CORE not in cols:
+                break
+            time.sleep(DELETE_WAIT_INTERVAL)
+        else:
+            raise SystemExit(
+                f"コレクション '{CORE}' の削除が一覧に反映されませんでした"
+                f"（{DELETE_WAIT_TIMEOUT} 秒待ちました）。"
+                "`docker compose logs solr1 solr2` を確認してください。"
+            )
 
     upload_configset()
 
@@ -237,72 +254,39 @@ def pull_ollama_model():
     )
 
 
-def live_nodes():
-    """コレクションのレプリカが載っている全ノードの baseUrl を返す。
-
-    CLUSTERSTATUS からレプリカの baseUrl（例: http://solr1:8983/solr）を
-    集める。取れなければ警告を出して SOLR（solr1）だけにフォールバックする。
-    """
-    for _ in range(CLUSTERSTATUS_RETRIES):
-        try:
-            r = requests.get(f"{SOLR}/admin/collections", params={
-                "action": "CLUSTERSTATUS", "collection": CORE,
-            }, timeout=10)
-        except requests.RequestException:
-            r = None
-        if r is not None and r.status_code == 200:
-            shards = (r.json().get("cluster", {}).get("collections", {})
-                      .get(CORE, {}).get("shards", {}))
-            nodes = []
-            for shard in shards.values():
-                for rep in shard.get("replicas", {}).values():
-                    url = rep.get("baseUrl", "").rstrip("/")
-                    if url and url not in nodes:
-                        nodes.append(url)
-            if nodes:
-                return nodes
-        time.sleep(RETRY_INTERVAL)
-    print("警告: CLUSTERSTATUS からノード一覧が取れなかったため、"
-          f"{SOLR}（solr1）のみにモデルを登録します")
-    return [SOLR]
-
-
 def upload_model():
     """models/bekko-ollama.json を text-to-vector-model-store へ登録する。
 
     モデルストアはノードごとに持つ（ZooKeeper 共有ではない）ため、
-    CLUSTERSTATUS で拾った全ノードへ登録する。
+    SOLR_NODES の全ノードへ決め打ちで登録する。
     登録済みのノードは 400 "already exists" になるので成功扱いにする。
+    失敗したら黙って solr1 だけにせず、その場で止める。
     """
     if not MODEL_FILE.exists():
         raise SystemExit(f"モデル定義が見つかりません: {MODEL_FILE}")
     payload = MODEL_FILE.read_bytes()
-    for node in live_nodes():
-        for attempt in range(MODEL_PUT_RETRIES):
-            try:
-                r = requests.put(
-                    f"{node}/{CORE}/schema/text-to-vector-model-store",
-                    data=payload,
-                    headers={"Content-Type": "application/json"},
-                    timeout=30,
-                )
-            except requests.RequestException:
-                r = None
-            if r is not None and r.status_code == 200:
-                print(f"モデル '{MODEL_STORE_NAME}' を {node} の "
-                      f"text-to-vector-model-store へ登録しました")
-                break
-            if r is not None and r.status_code == 400 and "already exists" in r.text:
-                print(f"モデル '{MODEL_STORE_NAME}' は {node} に登録済みです")
-                break
-            if attempt + 1 < MODEL_PUT_RETRIES:
-                time.sleep(RETRY_INTERVAL)
-                continue
-            detail = (f"（HTTP {r.status_code} {r.text[:1000]}）"
-                      if r is not None else "（接続できませんでした）")
+    for node in SOLR_NODES:
+        try:
+            r = requests.put(
+                f"{node}/{CORE}/schema/text-to-vector-model-store",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                timeout=30,
+            )
+        except requests.RequestException as e:
             raise SystemExit(
                 f"モデル '{MODEL_STORE_NAME}' の {node} への登録に失敗しました"
-                f"{detail}。"
+                f"（接続できませんでした: {e}）。"
+            )
+        if r.status_code == 200:
+            print(f"モデル '{MODEL_STORE_NAME}' を {node} の "
+                  f"text-to-vector-model-store へ登録しました")
+        elif r.status_code == 400 and "already exists" in r.text:
+            print(f"モデル '{MODEL_STORE_NAME}' は {node} に登録済みです")
+        else:
+            raise SystemExit(
+                f"モデル '{MODEL_STORE_NAME}' の {node} への登録に失敗しました"
+                f"（HTTP {r.status_code} {r.text[:1000]}）。"
             )
 
 
