@@ -4,7 +4,7 @@
 Solr の knn_text_to_vector クエリパーサがローカル Ollama（Bekko Embedding）
 の OpenAI 互換 API を叩いてクエリをベクトル化する。
 
-記事のTODO差し替えに必要な numFound / numFoundExact も表示し、
+numFound / numFoundExact も表示し、
 結果一式を results.json に保存する（そのまま記事へ貼れる形）。
 """
 import json
@@ -57,9 +57,8 @@ def main():
                 "combiner.rrf.k": k,
             },
         }
-        # 統合検索は専用の /search ハンドラへ送る。/select は通常の
-        # SearchHandler に戻してある（/select を CombinedQuerySearchHandler
-        # にすると、通常クエリが SolrCloud の分散マージで NPE になるため）。
+        # 統合検索は専用の /search ハンドラへ送る（/select を
+        # CombinedQuerySearchHandler にすると通常クエリが分散マージで NPE になるため）。
         r = requests.post(f"{SOLR}/{CORE}/search", json=payload, timeout=30)
         r.raise_for_status()
         results[f"rrf_k{k}"] = r.json()["response"]

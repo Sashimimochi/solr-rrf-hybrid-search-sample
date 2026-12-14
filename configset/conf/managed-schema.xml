@@ -4,9 +4,6 @@
   <field name="_root_" type="string" indexed="true" stored="false" docValues="false"/>
   <uniqueKey>id</uniqueKey>
   <field name="id" type="string" indexed="true" stored="true" required="true"/>
-  <!-- title は表示専用（stored のみ）。検索対象には入れない
-       （indexed=false）ため BM25/KNN/RRF のスコア・順位には影響しない。
-       fl=title で取得でき、本文だけでは分からない元記事が判別できる。 -->
   <field name="title" type="string" indexed="false" stored="true"/>
   <field name="body" type="text_general" indexed="true" stored="true"/>
   <field name="vector" type="knn_vector" indexed="true" stored="true"/>

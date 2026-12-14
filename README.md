@@ -14,8 +14,6 @@ Solr 10 から `bin/solr start` のデフォルトが SolrCloud になったた�
 ベクトル化は Python では行いません。Solr 9.9 で追加された
 `TextToVectorUpdateProcessorFactory` が、インデックス時に Solr 内から
 Embedding API を叩いて文書をベクトル化します。
-Solr 9.8 ではクエリ時（`knn_text_to_vector`）だけだったのが、9.9 で
-インデックス時にも対応した、というのがこの機能のポイントです。
 
 Embedding モデルは **Bekko Embedding a25m**
 （`hotchpotch/bekko-embedding-v1-a25m:q8_0`、384次元、L2正規化済み、
@@ -26,8 +24,7 @@ Solr 自体がモデルを動かすわけではなく、Ollama の OpenAI 互換
 > ⚠️ Ollama 経由は公式対応ではありません。Solr が公式に挙げている
 > Text-to-Vector のモデルは Hugging Face / MistralAI / OpenAI / Cohere の
 > 4種のみで、Ollama は含まれていません。このサンプルは
-> `OpenAiEmbeddingModel` の `baseUrl` を Ollama に向ける非公式の迂回策で、
-> **実機での動作は未検証**です。まずダミー8件で試してください。
+> `OpenAiEmbeddingModel` の `baseUrl` を Ollama に向ける非公式の迂回策です。
 
 - CPU 用のタグは `q8_0` です。GPU / Apple Silicon の場合はデフォルトの
   BF16 タグ（`hotchpotch/bekko-embedding-v1-a25m`）を使ってください。
@@ -68,10 +65,10 @@ docker compose run --rm app python scripts/search.py
    モデルストアはノードごとに持つため、CLUSTERSTATUS で拾った
    全ノード（solr1・solr2）へ登録する。登録済みのノードは
    400 "already exists" になるので、そのまま続行する
-5. 文書を **id/body のみ**で `/solr/miracl-ja/update?commit=true&update.chain=textToVector`
+5. 文書を **id/title/body** で `/solr/miracl-ja/update?commit=true&update.chain=textToVector`
    へ投入する。ベクトルは Solr 側の `TextToVectorUpdateProcessorFactory` が付ける
 
-以前のスタンドアロン（user-managed）構成や失敗したコレクションが残っている場合は、
+失敗したコレクションが残っている場合は、
 一度まっさらにしてから始めてください:
 
 ```bash
@@ -90,22 +87,18 @@ Ollama の接続先は環境変数 `OLLAMA_URL`、未指定時は `http://localh
 
 - 統合検索（RRF）は専用の `/search` で実行します。`/search` は `CombinedQuerySearchHandler`（+ `CombinedQueryComponent`）です。`/select` は通常の `SearchHandler` のままにしておきます。Solr 10.1.0 では `/select` を `CombinedQuerySearchHandler` にすると、通常クエリ（`combiner` なし）が SolrCloud の分散マージ（`CombinedQueryComponent.mergeIds`）で `NullPointerException` になってしまうためです。設定は `configset/conf/solrconfig.xml` を参照。
 - SolrCloud では configset は ZooKeeper 管理です。`configset/` を Solr コンテナにマウントしても使われないので、`index.py` が Configsets API でアップロードします。
-- ノード名は `hostname: solr1`／`solr2`＋`SOLR_HOST_ADVERTISE=solr1`／`solr2` で固定し、クラスタ状態の base_url が `http://solr1:8983/solr/`・`http://solr2:8983/solr/` になるようにしています。2ノードではノード同士が広告ホストでシャード問い合わせをし合うため、ここがほんとうに効いてきます。広告ホストがコンテナID（起動ごとに変わる）だと、共有 ZooKeeper に古いノード情報が残ってしまいます。SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から自動で許可されるため、`-Dsolr.security.allow.urls` の指定は不要です（スタンドアロン時代の名残だったので削除しました）。
+- ノード名は `hostname: solr1`／`solr2`＋`SOLR_HOST_ADVERTISE=solr1`／`solr2` で固定し、クラスタ状態の base_url が `http://solr1:8983/solr/`・`http://solr2:8983/solr/` になるようにしています。広告ホストがコンテナID（起動ごとに変わる）だと、共有 ZooKeeper に古いノード情報が残ってしまいます。SolrCloud ではシャード URL はクラスタ状態（ZooKeeper）から自動で許可されるため、`-Dsolr.security.allow.urls` の指定は不要です。
 - RRF の定数 `k` は `combiner.rrf.k` で変更できます（デフォルト60）。
 - `textToVector` チェーンはデフォルトにはしていません。`index.py` が
   `update.chain=textToVector` で明示的に指定します。
 - `knn_text_to_vector` クエリパーサの宣言は、text-to-vector-model-store の
   初期化に必須です。宣言がないとモデル登録が失敗します。
-- 以前は Python（sentence-transformers）で `intfloat/multilingual-e5-base`
-  （768次元）を Embedding していましたが、この変更で torch / sentence-transformers
-  が不要になり、app イメージが小さく・ビルドも速くなりました。
-  ベクトル次元は 384 に変わっています（`configset/conf/managed-schema.xml`）。
 
 ## 実運用のハマりポイント（この構成で体験できるもの）
 
 - **ZooKeeper は共有する。** ノードごとに埋め込み ZooKeeper を使うと、ノードごとに別々のクラスタになって互いを認識しません。このサンプルでは `zk` サービスを1つ立て、両ノードから `ZK_HOST=zk:2181` でつないでいます。
-- **広告ホストは固定する。** `SOLR_HOST_ADVERTISE` がないと、ノードはコンテナIDを広告します。起動ごとに変わるうえ、共有 ZooKeeper に古いノード情報が残ります。2ノードではノード同士のシャード問い合わせが広告ホスト経由になるため、ここがほんとうに効いてきます。
+- **広告ホストは固定する。** `SOLR_HOST_ADVERTISE` がないと、ノードはコンテナIDを広告します。起動ごとに変わるうえ、共有 ZooKeeper に古いノード情報が残ります。
 - **replicationFactor=1 だとノード障害で部分結果になる。** このサンプルは各シャードのレプリカが1つだけなので、ノードが1つ落ちるとそのシャードは検索不能になります。実運用では replicationFactor=2 以上にしてください。
-- **`/select` を統合検索用ハンドラにしない。** Solr 10.1.0 の `CombinedQueryComponent.mergeIds` は、分散検索のマージ時に `combiner.query` パラメータを前提としており、通常クエリ（`combiner` なし）だと `NullPointerException`（`queriesToCombineKeys is null`）で 500 になります。`prepare`/`process` は通常クエリを素通しするので一見共存できそうですが、SolrCloud の分散マージで壊れます。統合検索は専用の `/search` ハンドラに分け、`/select` は通常の `SearchHandler` のままにしてください。なお、この挙動は執筆時点の main ブランチでも直っていません。
+- **`/select` を統合検索用ハンドラにしない。** Solr 10.1.0 の `CombinedQueryComponent.mergeIds` は、分散検索のマージ時に `combiner.query` パラメータを前提としており、通常クエリ（`combiner` なし）だと `NullPointerException`（`queriesToCombineKeys is null`）で 500 になります。統合検索は専用の `/search` ハンドラに分け、`/select` は通常の `SearchHandler` のままにしてください。
 - **モデルストアはノードごとに持つ。** `text-to-vector-model-store` は ZooKeeper 共有ではないため、solr1 だけにモデルを登録しても solr2 からは見えません。インデックスは通ります（更新チェーンはリクエストを受けた solr1 で動くため、shard2 行きの文書にもベクトルが付きます）が、分散検索では shard2 のレプリカを持つ solr2 でもクエリをベクトル化する必要があり、そちらにモデルが無いと KNN が 400 `The model requested 'bekko-ollama' can't be found in the store` になります。`index.py` は CLUSTERSTATUS で全ノードを拾って登録するので、初回からこの問題は起きません。手動で登録する場合は solr1（8983番）と solr2（8984番）の両方へ PUT してください。
 - **シャードをまたぐと `numFound` と `shards.rows` が効いてくる。** 統合検索の `numFound` は `numFoundExact=true` のときだけ正確な件数で、それ以外は下限値です。深いページングでは `shards.rows` を `start + rows` 以上にしないと、後ろのページの結果が欠けます。

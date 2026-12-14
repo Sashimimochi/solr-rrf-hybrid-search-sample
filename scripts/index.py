@@ -1,12 +1,10 @@
 """サンプル文書をSolrへ投入する。
 
-Embedding は Python では行わない。Solr 9.9 で追加された
+Embedding は Python では行わない。
 TextToVectorUpdateProcessorFactory が、インデックス時に Solr 内から
 ローカル Ollama（Bekko Embedding）の OpenAI 互換 API を叩いて
 body をベクトル化し、vector フィールドへ入れる。
 そのため投入する文書は id/title/body で、update.chain=textToVector を指定する。
-title は MIRACL コーパスの記事タイトルで、表示専用（stored のみ・
-indexed=false）のため検索スコアには影響しない。
 
 SolrCloud 前提: configset/conf/ を Configsets API で ZooKeeper へ
 アップロードし、Collections API でコレクションを作成してから投入する。
@@ -48,15 +46,14 @@ DOCS = [
 
 BATCH = 500
 
+# CLUSTERSTATUS 取得・モデル登録 PUT のリトライ回数と間隔（秒）。
+# Solr 起動直後など一時的な失敗で solr1 だけに登録されるのを防ぐ。
+CLUSTERSTATUS_RETRIES = 3
+MODEL_PUT_RETRIES = 3
+RETRY_INTERVAL = 1
+
 
 def load_docs(limit):
-    """(id, title, body) のリストを返す。コーパスが無ければダミー8件。
-
-    data/corpus.jsonl は scripts/download_data.py が作るもので、
-    1行が {"id": docid, "title": 記事タイトル, "body": 本文}。
-    docid は "記事ID#パッセージ番号"（例: 2253#1）で、同じ記事の
-    パッセージは同じ title を持つ。ダミー文書にはタイトルが無いので ""。
-    """
     corpus = pathlib.Path("data/corpus.jsonl")
     if corpus.exists():
         docs = [(d["id"], d["title"], d["body"])
@@ -174,9 +171,8 @@ def ensure_collection(recreate):
         r = requests.get(f"{SOLR}/admin/collections", params={
             "action": "CREATE", "name": CORE,
             "collection.configName": CONFIGSET,
-            # 2シャード・replicationFactor=1。各シャードのレプリカは1つだけ
-            # なので、ノードが1つ落ちるとそのシャードは検索不能になる
-            # （部分結果になる）。実運用では replicationFactor=2 以上にする。
+            # 2シャード・replicationFactor=1。ノードが1つ落ちると
+            # そのシャードは検索不能になる（実運用では 2 以上にする）。
             "numShards": 2, "replicationFactor": 1,
         }, timeout=120)
         # CREATE は HTTP 200 でも failure を含むことがある
@@ -245,61 +241,68 @@ def live_nodes():
     """コレクションのレプリカが載っている全ノードの baseUrl を返す。
 
     CLUSTERSTATUS からレプリカの baseUrl（例: http://solr1:8983/solr）を
-    集める。取れなければ SOLR（solr1）だけにフォールバックする。
+    集める。取れなければ警告を出して SOLR（solr1）だけにフォールバックする。
     """
-    try:
-        r = requests.get(f"{SOLR}/admin/collections", params={
-            "action": "CLUSTERSTATUS", "collection": CORE,
-        }, timeout=10)
-    except requests.ConnectionError:
-        return [SOLR]
-    if r.status_code != 200:
-        return [SOLR]
-    shards = (r.json().get("cluster", {}).get("collections", {})
-              .get(CORE, {}).get("shards", {}))
-    nodes = []
-    for shard in shards.values():
-        for rep in shard.get("replicas", {}).values():
-            url = rep.get("baseUrl", "").rstrip("/")
-            if url and url not in nodes:
-                nodes.append(url)
-    return nodes or [SOLR]
+    for _ in range(CLUSTERSTATUS_RETRIES):
+        try:
+            r = requests.get(f"{SOLR}/admin/collections", params={
+                "action": "CLUSTERSTATUS", "collection": CORE,
+            }, timeout=10)
+        except requests.RequestException:
+            r = None
+        if r is not None and r.status_code == 200:
+            shards = (r.json().get("cluster", {}).get("collections", {})
+                      .get(CORE, {}).get("shards", {}))
+            nodes = []
+            for shard in shards.values():
+                for rep in shard.get("replicas", {}).values():
+                    url = rep.get("baseUrl", "").rstrip("/")
+                    if url and url not in nodes:
+                        nodes.append(url)
+            if nodes:
+                return nodes
+        time.sleep(RETRY_INTERVAL)
+    print("警告: CLUSTERSTATUS からノード一覧が取れなかったため、"
+          f"{SOLR}（solr1）のみにモデルを登録します")
+    return [SOLR]
 
 
 def upload_model():
     """models/bekko-ollama.json を text-to-vector-model-store へ登録する。
 
-    モデルストアは knn_text_to_vector クエリパーサの宣言時に初期化される
-    ため、solrconfig.xml での宣言が必須（未宣言だとこの PUT が失敗する）。
-
-    注意: モデルストアは ZooKeeper 共有ではなくノードごとに持つ。
-    solr1 だけに登録すると、インデックスは通る（更新チェーンは
-    リクエストを受けた solr1 で動くため）が、分散検索では shard2 の
-    レプリカを持つ solr2 でもクエリをベクトル化する必要があり、
-    そちらにモデルが無いと 400
-    "The model requested 'bekko-ollama' can't be found in the store"
-    になる。そのため CLUSTERSTATUS で拾った全ノードへ登録する。
-    既に登録済みのノードは 400 "already exists" になるので成功扱いにする。
+    モデルストアはノードごとに持つ（ZooKeeper 共有ではない）ため、
+    CLUSTERSTATUS で拾った全ノードへ登録する。
+    登録済みのノードは 400 "already exists" になるので成功扱いにする。
     """
     if not MODEL_FILE.exists():
         raise SystemExit(f"モデル定義が見つかりません: {MODEL_FILE}")
     payload = MODEL_FILE.read_bytes()
     for node in live_nodes():
-        r = requests.put(
-            f"{node}/{CORE}/schema/text-to-vector-model-store",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            timeout=30,
-        )
-        if r.status_code == 200:
-            print(f"モデル '{MODEL_STORE_NAME}' を {node} の "
-                  f"text-to-vector-model-store へ登録しました")
-        elif r.status_code == 400 and "already exists" in r.text:
-            print(f"モデル '{MODEL_STORE_NAME}' は {node} に登録済みです")
-        else:
+        for attempt in range(MODEL_PUT_RETRIES):
+            try:
+                r = requests.put(
+                    f"{node}/{CORE}/schema/text-to-vector-model-store",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=30,
+                )
+            except requests.RequestException:
+                r = None
+            if r is not None and r.status_code == 200:
+                print(f"モデル '{MODEL_STORE_NAME}' を {node} の "
+                      f"text-to-vector-model-store へ登録しました")
+                break
+            if r is not None and r.status_code == 400 and "already exists" in r.text:
+                print(f"モデル '{MODEL_STORE_NAME}' は {node} に登録済みです")
+                break
+            if attempt + 1 < MODEL_PUT_RETRIES:
+                time.sleep(RETRY_INTERVAL)
+                continue
+            detail = (f"（HTTP {r.status_code} {r.text[:1000]}）"
+                      if r is not None else "（接続できませんでした）")
             raise SystemExit(
                 f"モデル '{MODEL_STORE_NAME}' の {node} への登録に失敗しました"
-                f"（HTTP {r.status_code} {r.text[:1000]}）。"
+                f"{detail}。"
             )
 
 
