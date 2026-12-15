@@ -13,8 +13,8 @@ import json
 import requests
 from common import SOLR, CORE, MODEL_STORE_NAME
 
-QUERY_TEXT = "温かい鍋料理が食べたい"
-KEYWORD = "鍋"
+QUERY_TEXT = "ゲームのスイッチ本体を欲しがっている"
+KEYWORD = "(Switch)"
 
 
 def show(title, response):
@@ -79,7 +79,7 @@ def main():
     }, timeout=30); r.raise_for_status()
     vec_rank = ranks(r.json()["response"])
 
-    for k in (60, 10):
+    for k in (60, 1):
         payload = {
             "queries": {
                 "lexical": {"lucene": {"query": f"body:{KEYWORD}"}},
