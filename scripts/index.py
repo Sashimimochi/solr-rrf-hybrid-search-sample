@@ -1,7 +1,16 @@
-"""サンプル文書をEmbeddingしてSolrへ投入する。
+"""サンプル文書をSolrへ投入する。
+
+Embedding は Python では行わない。
+TextToVectorUpdateProcessorFactory が、インデックス時に Solr 内から
+ローカル Ollama（Bekko Embedding）の OpenAI 互換 API を叩いて
+body をベクトル化し、vector フィールドへ入れる。
+そのため投入する文書は id/title/body で、update.chain=textToVector を指定する。
 
 SolrCloud 前提: configset/conf/ を Configsets API で ZooKeeper へ
 アップロードし、Collections API でコレクションを作成してから投入する。
+構成は 2ノード＋外部 ZooKeeper（docker-compose.yml 参照）で、
+コレクションは 2シャード（numShards=2、replicationFactor=1）。
+各シャードのレプリカは1つずつ、ノードに1つずつ載る。
 
 使い方:
   python scripts/index.py              # data/corpus.jsonl があればそれ、なければダミー8件
@@ -16,12 +25,13 @@ import time
 import zipfile
 
 import requests
-from common import SOLR, CORE, embed
+from common import SOLR, CORE, OLLAMA_URL, MODEL_NAME, MODEL_STORE_NAME
 
 CONFIGSET = "rrf_sample"
 # scripts/ の親（リポジトリ直下）にある configset/conf/ を使う。
 # app コンテナでは .:/app マウント、ローカル実行でも同じ相対位置になる
 CONF_DIR = pathlib.Path(__file__).resolve().parent.parent / "configset" / "conf"
+MODEL_FILE = pathlib.Path(__file__).resolve().parent.parent / "models" / "bekko-ollama.json"
 
 DOCS = [
     ("1", "熱々のおいしい鍋を家族でつつきながら食べるのは、一番の幸せだ。"),
@@ -36,13 +46,23 @@ DOCS = [
 
 BATCH = 500
 
+# モデル登録先ノードは決め打ち（docker-compose.yml の solr1 / solr2）。
+# CLUSTERSTATUS から拾う作りは 1 回も両ノードを返さなかったためやめた。
+# app コンテナ内からは両ノードとも 8983 番で見える
+# （ホスト側の 8984 は solr2 の公開ポートで、ここでは使わない）。
+SOLR_NODES = ["http://solr1:8983/solr", "http://solr2:8983/solr"]
+# コレクション削除が一覧に反映されるまでの待ち時間（秒）。
+DELETE_WAIT_TIMEOUT = 60
+DELETE_WAIT_INTERVAL = 2
+
 
 def load_docs(limit):
     corpus = pathlib.Path("data/corpus.jsonl")
     if corpus.exists():
-        docs = [(d["id"], d["body"]) for d in map(json.loads, corpus.read_text().splitlines())]
+        docs = [(d["id"], d["title"], d["body"])
+                for d in map(json.loads, corpus.read_text().splitlines())]
     else:
-        docs = DOCS
+        docs = [(i, "", body) for i, body in DOCS]
     return docs[:limit] if limit else docs
 
 
@@ -65,8 +85,8 @@ def wait_solr():
             return cols
         time.sleep(1)
     raise SystemExit(
-        "Solr に接続できませんでした。`docker compose up -d solr` で起動しているか、"
-        "`docker compose logs solr` のエラーを確認してください。"
+        "Solr に接続できませんでした。`docker compose up -d solr1 solr2` で起動しているか、"
+        "`docker compose logs solr1 solr2` のエラーを確認してください。"
     )
 
 
@@ -132,7 +152,21 @@ def ensure_collection(recreate):
                 f"コレクション '{CORE}' の削除に失敗しました"
                 f"（HTTP {r.status_code} {r.text[:1000]}）。"
             )
-        cols = wait_solr()
+        # DELETE は受け付けられても一覧への反映が遅れることがある。
+        # 反映前に LIST を見るとコレクションが残って見え、RELOAD をかけて
+        # 失敗する（1 回目は失敗・2 回目は成功する症状の原因）。
+        # 一覧から消えるまで待ってから CREATE へ進む。
+        for _ in range(DELETE_WAIT_TIMEOUT // DELETE_WAIT_INTERVAL):
+            cols = collections()
+            if cols is not None and CORE not in cols:
+                break
+            time.sleep(DELETE_WAIT_INTERVAL)
+        else:
+            raise SystemExit(
+                f"コレクション '{CORE}' の削除が一覧に反映されませんでした"
+                f"（{DELETE_WAIT_TIMEOUT} 秒待ちました）。"
+                "`docker compose logs solr1 solr2` を確認してください。"
+            )
 
     upload_configset()
 
@@ -154,27 +188,106 @@ def ensure_collection(recreate):
         r = requests.get(f"{SOLR}/admin/collections", params={
             "action": "CREATE", "name": CORE,
             "collection.configName": CONFIGSET,
-            "numShards": 1, "replicationFactor": 1,
+            # 2シャード・replicationFactor=1。ノードが1つ落ちると
+            # そのシャードは検索不能になる（実運用では 2 以上にする）。
+            "numShards": 2, "replicationFactor": 1,
         }, timeout=120)
         # CREATE は HTTP 200 でも failure を含むことがある
         if r.status_code != 200 or "failure" in r.text:
             raise SystemExit(
                 f"コレクション '{CORE}' を作成できませんでした"
                 f"（HTTP {r.status_code} {r.text[:1000]}）。\n"
-                "`docker compose logs solr` のエラーと、古い失敗コレクションが"
+                "`docker compose logs solr1 solr2` のエラーと、古い失敗コレクションが"
                 "残っていないか（その場合は --recreate、または "
                 "`docker compose down -v` で作り直し）を確認してください。"
             )
         print(f"collection '{CORE}' を作成しました（configset={CONFIGSET}）")
 
-    for _ in range(60):
+    for _ in range(120):
         if collection_ready():
             return
         time.sleep(1)
     raise SystemExit(
         f"コレクション '{CORE}' が active になりませんでした。"
-        "`docker compose logs solr` を確認してください。"
+        "`docker compose logs solr1 solr2` を確認してください。"
     )
+
+
+def pull_ollama_model():
+    """Ollama に Bekko Embedding モデルを pull する。
+
+    /api/pull は NDJSON をストリーミングで返す。status=success の行が
+    来るまで読み、error があればそこで止める。
+    """
+    try:
+        r = requests.post(f"{OLLAMA_URL}/api/pull", json={"name": MODEL_NAME},
+                          stream=True, timeout=600)
+    except requests.ConnectionError:
+        raise SystemExit(
+            f"Ollama に接続できませんでした（{OLLAMA_URL}）。"
+            "`docker compose up -d ollama` で起動しているか確認してください。"
+        )
+    if r.status_code != 200:
+        raise SystemExit(
+            f"Ollama へのモデル pull に失敗しました"
+            f"（HTTP {r.status_code} {r.text[:1000]}）。"
+        )
+    for line in r.iter_lines(decode_unicode=True):
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("error"):
+            raise SystemExit(
+                f"Ollama へのモデル pull に失敗しました: {row['error']}"
+            )
+        if row.get("status"):
+            print(f"ollama pull: {row['status']}", flush=True)
+        if row.get("status") == "success":
+            print(f"Ollama モデル '{MODEL_NAME}' の準備ができました")
+            return
+    raise SystemExit(
+        f"Ollama へのモデル pull が success にならずに終わりました"
+        f"（{MODEL_NAME}）。`docker compose logs ollama` を確認してください。"
+    )
+
+
+def upload_model():
+    """models/bekko-ollama.json を text-to-vector-model-store へ登録する。
+
+    モデルストアはノードごとに持つ（ZooKeeper 共有ではない）ため、
+    SOLR_NODES の全ノードへ決め打ちで登録する。
+    登録済みのノードは 400 "already exists" になるので成功扱いにする。
+    失敗したら黙って solr1 だけにせず、その場で止める。
+    """
+    if not MODEL_FILE.exists():
+        raise SystemExit(f"モデル定義が見つかりません: {MODEL_FILE}")
+    payload = MODEL_FILE.read_bytes()
+    for node in SOLR_NODES:
+        try:
+            r = requests.put(
+                f"{node}/{CORE}/schema/text-to-vector-model-store",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            raise SystemExit(
+                f"モデル '{MODEL_STORE_NAME}' の {node} への登録に失敗しました"
+                f"（接続できませんでした: {e}）。"
+            )
+        if r.status_code == 200:
+            print(f"モデル '{MODEL_STORE_NAME}' を {node} の "
+                  f"text-to-vector-model-store へ登録しました")
+        elif r.status_code == 400 and "already exists" in r.text:
+            print(f"モデル '{MODEL_STORE_NAME}' は {node} に登録済みです")
+        else:
+            raise SystemExit(
+                f"モデル '{MODEL_STORE_NAME}' の {node} への登録に失敗しました"
+                f"（HTTP {r.status_code} {r.text[:1000]}）。"
+            )
 
 
 def main():
@@ -185,17 +298,19 @@ def main():
     args = ap.parse_args()
 
     ensure_collection(args.recreate)
+    pull_ollama_model()
+    upload_model()
 
     docs_src = load_docs(args.limit)
     print(f"indexing {len(docs_src)} docs (batch={BATCH})")
-    # 全件Embeddingしてから投入すると、5万件では進捗が見えずメモリも食うため
-    # バッチごとにEmbedding→投入する
+    # ベクトルは Solr 側の TextToVectorUpdateProcessorFactory が付けるため、
+    # ここでは id/title/body を送り、update.chain=textToVector を指定する
     for start in range(0, len(docs_src), BATCH):
         chunk = docs_src[start:start + BATCH]
-        vectors = embed([body for _, body in chunk], "passage")
-        docs = [{"id": i, "body": body, "vector": v}
-                for (i, body), v in zip(chunk, vectors)]
-        r = requests.post(f"{SOLR}/{CORE}/update", params={"commit": "true"},
+        docs = [{"id": i, "title": title, "body": body}
+                for i, title, body in chunk]
+        r = requests.post(f"{SOLR}/{CORE}/update",
+                          params={"commit": "true", "update.chain": "textToVector"},
                           json=docs, timeout=120)
         r.raise_for_status()
         print(f"indexed {min(start + BATCH, len(docs_src))}/{len(docs_src)}", flush=True)

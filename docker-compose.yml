@@ -1,24 +1,61 @@
 services:
-  # Solr 10 はデフォルトで SolrCloud モード起動（--user-managed を付けない）。
-  # 外部 ZooKeeper を指定していないので、埋め込み ZooKeeper で単一ノード
-  # SolrCloud として動く。configset はファイルシステムではなく ZooKeeper 管理に
-  # なるため、configset/ のマウントは不要（index.py が Configsets API で
-  # ZooKeeper へアップロードし、Collections API でコレクションを作る）。
-  solr:
-    image: solr:10.1.0
-    # ノード名を固定する。クラスタ状態に登録される base_url が
-    # http://solr:8983/solr/ になり、下の allow.urls と一致する
-    hostname: solr
+  # ZooKeeper は2ノードで共有する。ノードごとに埋め込み ZooKeeper を使うと
+  # ノードごとに別々のクラスタになってしまい、互いを認識しない。
+  # データはコンテナ内のみ（docker compose down で消える）。
+  zk:
+    image: zookeeper:3.9
+    ports:
+      - "2181:2181"
     environment:
-      SOLR_HOST_ADVERTISE: solr
+      ZOO_4LW_COMMANDS_WHITELIST: "mntr,conf,ruok"
+
+  # SolrCloud 2ノード構成。コレクションは 2シャード（numShards=2、
+  # scripts/index.py の CREATE を参照）で、replicationFactor=1 のため
+  # 各シャードのレプリカは1つずつ、ノードに1つずつ載る。
+  # ノード名は hostname + SOLR_HOST_ADVERTISE で固定する。広告ホストが
+  # コンテナID（起動ごとに変わる）だと、ノード同士のシャード問い合わせ先が
+  # 変わるうえ、共有 ZooKeeper に古いノード情報が残ってしまう。
+  solr1:
+    image: solr:10.1.0
+    hostname: solr1
+    environment:
+      ZK_HOST: zk:2181
+      SOLR_HOST_ADVERTISE: solr1
     ports:
       - "8983:8983"
     command:
       - solr-foreground
-      # CombinedQuery の自己接続（分散検索）を許可する。
-      # localhost はホストから実行する場合、solr は app コンテナ／
-      # ノード間通信の場合。
-      - -Dsolr.security.allow.urls=http://localhost:8983/solr/,http://solr:8983/solr/
+      # Text-to-Vector（language-models モジュール）を有効化する。
+      - -Dsolr.modules=language-models
+    depends_on:
+      - zk
+
+  solr2:
+    image: solr:10.1.0
+    hostname: solr2
+    environment:
+      ZK_HOST: zk:2181
+      SOLR_HOST_ADVERTISE: solr2
+    ports:
+      - "8984:8983"
+    command:
+      - solr-foreground
+      - -Dsolr.modules=language-models
+    depends_on:
+      - zk
+
+  # Embedding 用のローカル Ollama。Bekko Embedding をここで動かす。
+  # Solr は OpenAI 互換の /v1/embeddings 経由で Ollama を叩く
+  # （models/bekko-ollama.json の baseUrl を参照）。
+  # 両ノードから同じ Ollama を見る。ただし text-to-vector-model-store
+  # はノードごとに持つため、モデルの登録は index.py が全ノードへ行う
+  # （solr1 だけだと、分散検索で solr2 が 400 になる）。
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
 
   # スクリプト実行用。pip install はこのイメージの中だけに入る。
   # 使い方: docker compose run --rm app python scripts/index.py
@@ -26,15 +63,16 @@ services:
     build: .
     profiles: ["app"]
     depends_on:
-      - solr
+      - solr1
+      - solr2
+      - ollama
     environment:
-      SOLR_URL: http://solr:8983/solr
+      SOLR_URL: http://solr1:8983/solr
+      OLLAMA_URL: http://ollama:11434
     volumes:
       # data/ や results.json をホスト側に残すため作業ディレクトリを共有する。
       # configset/conf/ もここから読んで ZooKeeper へアップロードする
       - .:/app
-      # Embeddingモデル等のダウンロードを毎回やり直さないためのキャッシュ
-      - hf-cache:/cache/huggingface
 
 volumes:
-  hf-cache:
+  ollama-data:
