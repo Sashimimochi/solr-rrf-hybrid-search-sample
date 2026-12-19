@@ -1,1 +1,1 @@
-{"class":"dev.langchain4j.model.openai.OpenAiEmbeddingModel","name":"bekko-ollama","params":{"apiKey":"ollama","baseUrl":"http://ollama:11434/v1","logRequests":true,"logResponses":true,"maxRetries":5,"modelName":"hotchpotch/bekko-embedding-v1-a25m:q8_0","timeout":60}}
+{"class":"dev.langchain4j.model.openai.OpenAiEmbeddingModel","name":"bekko-ollama","params":{"apiKey":"ollama","baseUrl":"http://ollama:11434/v1","maxRetries":5,"modelName":"hotchpotch/bekko-embedding-v1-a25m:q8_0","timeout":60}}
