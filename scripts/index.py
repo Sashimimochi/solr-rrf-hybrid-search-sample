@@ -47,7 +47,7 @@ DOCS = [
 BATCH = 500
 
 # モデル登録先ノードは決め打ち（docker-compose.yml の solr1 / solr2）。
-# CLUSTERSTATUS から拾う作りは 1 回も両ノードを返さなかったためやめた。
+# CLUSTERSTATUS では両ノードが揃って返ってこないため、決め打ちにする。
 # app コンテナ内からは両ノードとも 8983 番で見える
 # （ホスト側の 8984 は solr2 の公開ポートで、ここでは使わない）。
 SOLR_NODES = ["http://solr1:8983/solr", "http://solr2:8983/solr"]
@@ -153,8 +153,7 @@ def ensure_collection(recreate):
                 f"（HTTP {r.status_code} {r.text[:1000]}）。"
             )
         # DELETE は受け付けられても一覧への反映が遅れることがある。
-        # 反映前に LIST を見るとコレクションが残って見え、RELOAD をかけて
-        # 失敗する（1 回目は失敗・2 回目は成功する症状の原因）。
+        # 反映前に一覧を見るとコレクションが残って見え、RELOAD 扱いになって失敗する。
         # 一覧から消えるまで待ってから CREATE へ進む。
         for _ in range(DELETE_WAIT_TIMEOUT // DELETE_WAIT_INTERVAL):
             cols = collections()
