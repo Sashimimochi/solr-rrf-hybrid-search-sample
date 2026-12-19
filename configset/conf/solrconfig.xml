@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<config>
+  <luceneMatchVersion>10.1.0</luceneMatchVersion>
+  <directoryFactory name="DirectoryFactory" class="${solr.directoryFactory:solr.NRTCachingDirectoryFactory}"/>
+  <codecFactory class="solr.SchemaCodecFactory"/>
+  <indexConfig>
+    <lockType>${solr.lock.type:native}</lockType>
+  </indexConfig>
+  <updateHandler class="solr.DirectUpdateHandler2">
+    <updateLog>
+      <str name="dir">${solr.ulog.dir:}</str>
+    </updateLog>
+  </updateHandler>
+  <requestDispatcher>
+    <requestParsers enableRemoteStreaming="true" multipartUploadLimitInKB="2048000" formdataUploadLimitInKB="2048"/>
+  </requestDispatcher>
+  <requestHandler name="/select" class="solr.SearchHandler">
+    <lst name="defaults">
+      <str name="echoParams">explicit</str>
+      <str name="wt">json</str>
+      <str name="df">body</str>
+    </lst>
+  </requestHandler>
+  <!-- 統合検索専用のハンドラ。Solr 10.1.0 では /select を
+       CombinedQuerySearchHandler にすると通常クエリが分散マージで
+       NullPointerException になるため、/select とは分ける。 -->
+  <requestHandler name="/search" class="solr.CombinedQuerySearchHandler">
+    <lst name="defaults">
+      <str name="echoParams">explicit</str>
+      <str name="wt">json</str>
+    </lst>
+  </requestHandler>
+  <requestHandler name="/update" class="solr.UpdateRequestHandler"/>
+  <!-- Text-to-Vector 用のクエリパーサ。
+       宣言しないと text-to-vector-model-store が初期化されないため必須。 -->
+  <queryParser name="knn_text_to_vector" class="org.apache.solr.languagemodels.search.TextToVectorQParserPlugin"/>
+  <!-- インデックス時の Embedding 用チェーン。デフォルトにはせず、
+       index.py が update.chain=textToVector で明示的に指定する -->
+  <updateRequestProcessorChain name="textToVector">
+    <processor class="solr.languagemodels.update.processor.factory.TextToVectorUpdateProcessorFactory">
+      <str name="inputField">body</str>
+      <str name="outputField">vector</str>
+      <str name="model">bekko-ollama</str>
+    </processor>
+    <processor class="solr.RunUpdateProcessorFactory"/>
+  </updateRequestProcessorChain>
+  <searchComponent class="solr.CombinedQueryComponent" name="combined_query">
+    <int name="maxCombinerQueries">5</int>
+  </searchComponent>
+</config>
